@@ -1,6 +1,8 @@
 # motulator-multiphase
 
-**Multi-three-phase machine drives for [motulator](https://github.com/Aalto-Electric-Drives/motulator)**
+**Multi-three-phase machine drives for [*motulator*](https://github.com/Aalto-Electric-Drives/motulator)**
+
+[![PyPI version](https://img.shields.io/pypi/v/motulator-multiphase.svg)](https://pypi.org/project/motulator-multiphase/)
 
 Documentation: https://aalto-electric-drives.github.io/motulator-multiphase/
 
@@ -8,7 +10,7 @@ This package extends *motulator* with models and control of machines having *n* 
 
 ## Installation
 
-Install the package in a [virtual environment](https://packaging.python.org/en/latest/guides/installing-using-pip-and-virtual-environments/) (*motulator* is installed as a dependency). On Linux and macOS:
+Install the package from PyPI in a [virtual environment](https://packaging.python.org/en/latest/guides/installing-using-pip-and-virtual-environments/) (*motulator* is installed as a dependency). On Linux and macOS:
 
 ```bash
 python3 -m venv .venv
@@ -27,7 +29,9 @@ A sensorless flux-vector-controlled dual-three-phase IPMSM drive, whose sets are
 ```python
 from math import pi
 
+import matplotlib.pyplot as plt
 import motulator.drive.control.sm as sm_control
+
 from motulator_multiphase import control, model, utils
 
 # System model: the parameters describe one three-phase set, when both sets carry
@@ -40,8 +44,8 @@ mdl = model.MultiThreePhaseDrive(machine, model.MechanicalSystem(J=0.03), conver
 # Control system: the flux-vector controller of motulator for the CM, parametrized
 # with the parallel-connected equivalent machine, and a current controller for the DM
 est_par = utils.to_parallel(par, 2)
-cfg = sm_control.FluxVectorControllerCfg(i_s_max=18, sensorless=True)
-vector_ctrl = sm_control.FluxVectorController(est_par, cfg)
+reference_gen = sm_control.ReferenceGenerator(est_par, i_s_max=18)
+vector_ctrl = sm_control.FluxVectorController(est_par, reference_gen)
 dm_ctrl = control.DifferentialModeController(L_ls=0.005, n_sets=2)
 speed_ctrl = sm_control.SpeedController(J=0.03, alpha_s=2 * pi * 4)
 ctrl = control.MultiThreePhaseControlSystem(vector_ctrl, dm_ctrl, speed_ctrl)
@@ -54,15 +58,16 @@ ctrl.set_current_sharing(lambda t: [1.5, 0.5] if t > 1.2 else [1.0, 1.0])
 res = model.Simulation(mdl, ctrl).simulate(t_stop=1.6)
 utils.plot(res)  # CM quantities, the current being the sum of the set currents
 utils.plot_sets(res)  # Set currents and DM currents
+plt.show()
 ```
 
-The sets are displaced by 60°/*n* by default (30° for a dual-three-phase machine); other arrangements are given with `theta_sets`. Complete examples are in the [example gallery](https://aalto-electric-drives.github.io/motulator-multiphase/examples/index.html).
+The sets are displaced by 60°/*n* by default (30° for a dual-three-phase machine). Other arrangements are given with `theta_sets`. Complete examples are in the [example gallery](https://aalto-electric-drives.github.io/motulator-multiphase/examples/index.html).
 
 ## Scope
 
-- Identical sets, any number *n* ≥ 1; a drive with one set equals the three-phase drive of *motulator*.
-- The saturated machine models and GradNet flux maps of *motulator* can be used for the CM, see `utils.to_parallel`.
-- Each DM is a resistive-inductive circuit of the stator resistance and the leakage inductance of a set; it is not saturated and produces no torque.
+- Identical sets, any number *n* ≥ 1. A drive with one set equals the three-phase drive of *motulator*.
+- The saturated synchronous machine models and GradNet flux maps of *motulator* can be used for the CM, see `utils.to_parallel`.
+- Each DM is a resistive-inductive circuit of the stator resistance and the leakage inductance of a set. It is not saturated and produces no torque.
 - Gate blocking (standby control) is not supported.
 
 ## References

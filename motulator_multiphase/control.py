@@ -9,7 +9,7 @@ three-phase machines, and the differential modes are current-controlled.
 from cmath import exp
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from math import isclose, pi
+from math import isclose, nan, pi
 from typing import Any, Protocol
 
 import numpy as np
@@ -21,10 +21,11 @@ from motulator.common.control import (
     PIController,
     TimeSeries,
 )
-from motulator.common.utils import abc2complex
-from motulator.drive.control.sm import SpeedController
+from motulator.common.utils import abc2complex, get_value, wrap
+from motulator.drive.control.sm import Feedbacks as ThreePhaseFeedbacks
+from motulator.drive.control.sm import Measurements as ThreePhaseMeasurements
+from motulator.drive.control.sm import References, SpeedController, VectorController
 
-from motulator_multiphase._helpers import empty_array, get_value, wrap
 from motulator_multiphase.model import MultiThreePhaseDrive
 from motulator_multiphase.utils import default_set_angles, dms_matrix
 
@@ -32,6 +33,7 @@ __all__ = [
     "DifferentialModeController",
     "DifferentialModeSignals",
     "ExternalReferences",
+    "Feedbacks",
     "Measurements",
     "MultiThreePhaseControlSystem",
 ]
@@ -40,55 +42,10 @@ type Sharing = Sequence[float] | np.ndarray
 
 
 # %%
-class Feedbacks(Protocol):
-    """Protocol defining the required fields for the feedback signals."""
+class Feedbacks(ThreePhaseFeedbacks, Protocol):
+    """Required fields of the feedback signals."""
 
-    w_M: float  # Mechanical angular speed
-    w_c: float  # Angular speed of the coordinate system
-    theta_c: float  # Angular position of the coordinate system
-    u_s: complex  # Stator voltage (controller coordinates) for the control laws
-    u_dc: float  # DC-bus voltage
     i_s: complex  # Current of the parallel-connected machine
-
-
-class References(Protocol):
-    """Protocol defining the required fields for the reference signals."""
-
-    T_s: float  # Sampling period for the next control step
-    tau_M: float  # Torque reference
-    u_s: complex  # Stator voltage reference
-    u_s_lim: complex  # Limited voltage reference (set by the control system)
-    w_M: float | None  # Speed reference (set by the control system)
-    d_abc: Sequence[float]  # Duty ratios (set by the control system)
-
-
-class VectorController(Protocol):
-    """Protocol defining the interface of the vector controllers of motulator."""
-
-    sensorless: bool
-    k_comp: float  # Angle-advance factor
-
-    def get_feedback(
-        self,
-        u_s_ab: complex,
-        i_s_ab: complex,
-        w_M_meas: float | None,
-        theta_M_meas: float | None,
-    ) -> Any:
-        """Get feedback signals from measurements."""
-        ...
-
-    def compute_output(self, tau_M_ref: float, fbk: Any) -> Any:
-        """Compute control output from feedback signals."""
-        ...
-
-    def update(self, ref: Any, fbk: Any) -> None:
-        """Update controller states."""
-        ...
-
-    def post_process(self, ts: TimeSeries) -> None:
-        """Post-process controller outputs."""
-        ...
 
 
 @dataclass
@@ -116,9 +73,9 @@ class DifferentialModeSignals:
 
     i: np.ndarray  # Currents
     u: np.ndarray  # Realized voltages
-    i_ref: np.ndarray = field(default_factory=empty_array)
-    u_ref: np.ndarray = field(default_factory=empty_array)
-    u_lim: np.ndarray = field(default_factory=empty_array)  # Limited u_ref
+    i_ref: np.ndarray = field(default_factory=lambda: np.array([]))
+    u_ref: np.ndarray = field(default_factory=lambda: np.array([]))
+    u_lim: np.ndarray = field(default_factory=lambda: np.array([]))  # Limited u_ref
 
 
 # %%
@@ -129,7 +86,7 @@ class DifferentialModeController:
     Each DM is a resistive-inductive circuit with the leakage inductance `L_ls`. The DM
     currents are controlled in the coordinates of the vector controller using the
     flux-linkage-based complex-vector 2DOF controllers, in the same manner as in the
-    current controllers of motulator. The DM current references correspond to the
+    current controllers of *motulator*. The DM current references correspond to the
     current-sharing coefficients of the sets, i.e., the reference of the set k is
     `k_share[k]*i_cm`, where `i_cm` is the common-mode current.
 
@@ -161,13 +118,14 @@ class DifferentialModeController:
         alpha_i: float | None = None,
         T_s: float | None = None,
     ) -> None:
+        alpha_i = alpha_c if alpha_i is None else alpha_i
         self.L_ls = L_ls
         self.n_sets = n_sets
+        self.alpha_c, self.alpha_i = alpha_c, alpha_i
         self.T_s = T_s
         self.discrete = T_s is not None
         self.ctrls: list[ComplexPIController] | list[DiscreteComplexController]
         if T_s is None:
-            alpha_i = alpha_c if alpha_i is None else alpha_i
             k_p, k_i = alpha_c + alpha_i, alpha_c * alpha_i
             self.ctrls = [
                 ComplexPIController(k_p, k_i, alpha_c) for _ in range(n_sets - 1)
@@ -235,7 +193,7 @@ class MultiThreePhaseControlSystem(
 
     Parameters
     ----------
-    vector_ctrl : VectorController
+    inner_ctrl : VectorController
         Vector controller of the CM, configured with the parameters of the
         parallel-connected equivalent machine.
     dm_ctrl : DifferentialModeController
@@ -258,7 +216,7 @@ class MultiThreePhaseControlSystem(
 
     def __init__(
         self,
-        vector_ctrl: VectorController,
+        inner_ctrl: VectorController,
         dm_ctrl: DifferentialModeController,
         speed_ctrl: SpeedController | PIController | None = None,
         theta_sets: Sequence[float] | np.ndarray | None = None,
@@ -274,19 +232,19 @@ class MultiThreePhaseControlSystem(
             pwms = [PWM() for _ in range(n_sets)]
         if len(pwms) != n_sets:
             raise ValueError("The number of the PWMs must equal n_sets")
-        if dm_ctrl.discrete and vector_ctrl.k_comp != 0:
+        if dm_ctrl.discrete and inner_ctrl.k_comp != 0:
             raise ValueError(
                 "The direct discrete-time DM controller requires a direct "
                 "discrete-time vector controller (k_comp = 0)"
             )
-        self.vector_ctrl = vector_ctrl
+        self.inner_ctrl = inner_ctrl
         self.dm_ctrl = dm_ctrl
         self.speed_ctrl = speed_ctrl
         self.n_sets = n_sets
         # Maps the set vectors in their own coordinates to the CM and the DMs
         self.D = dms_matrix(n_sets) * np.exp(1j * np.asarray(theta_sets))
         self.pwms = list(pwms)
-        self.k_comp = vector_ctrl.k_comp
+        self.k_comp = inner_ctrl.k_comp
         self.ext_ref = ExternalReferences()
         zeros = np.zeros(n_sets - 1, dtype=complex)
         self.dm = DifferentialModeSignals(i=zeros, u=zeros)
@@ -362,8 +320,9 @@ class MultiThreePhaseControlSystem(
         u_modes = self.D @ u_c_ab
         i_modes = self.D @ meas.i_c_ab
         # Parallel-connected equivalent machine
-        fbk = self.vector_ctrl.get_feedback(
-            u_zoh_cm, complex(self.n_sets * i_modes[0]), meas.w_M, meas.theta_M
+        i_cm_ab = complex(self.n_sets * i_modes[0])
+        fbk: Any = self.inner_ctrl.get_feedback(
+            u_zoh_cm, ThreePhaseMeasurements(i_cm_ab, meas.u_dc, meas.w_M, meas.theta_M)
         )
         exp_mj_theta_c = exp(-1j * fbk.theta_c)
         fbk.u_s = exp_mj_theta_c * complex(u_modes[0])
@@ -384,8 +343,8 @@ class MultiThreePhaseControlSystem(
         else:  # Torque-control mode
             if ext_ref.tau_M is None:
                 raise ValueError("Torque reference must be set")
-            w_M_ref, tau_M_ref = None, get_value(ext_ref.tau_M, self.t)
-        ref = self.vector_ctrl.compute_output(tau_M_ref, fbk)
+            w_M_ref, tau_M_ref = nan, get_value(ext_ref.tau_M, self.t)
+        ref = self.inner_ctrl.compute_output(tau_M_ref, fbk)
         ref.w_M = w_M_ref
 
         # DM current control
@@ -395,24 +354,31 @@ class MultiThreePhaseControlSystem(
         dm.i_ref, dm.u_ref = self.dm_ctrl.compute_output(fbk.i_s / self.n_sets, dm.i)
 
         # Angle-advanced voltage references of the sets in their own coordinates
-        exp_j_theta_c = exp(1j * fbk.theta_c)
-        u_modes = exp_j_theta_c * np.array([ref.u_s, *dm.u_ref])
+        exp_j_theta = exp(1j * (fbk.theta_c + self.k_comp * ref.T_s * fbk.w_c))
+        u_modes = exp_j_theta * np.array([ref.u_s, *dm.u_ref])
         u_c_ab = self.n_sets * self.D.conj().T @ u_modes
-        u_c_ab *= exp(1j * self.k_comp * ref.T_s * fbk.w_c)
         ref.d_abc = [
             d
             for pwm, u in zip(self.pwms, u_c_ab, strict=True)
             for d in pwm(ref.T_s, complex(u), fbk.u_dc, fbk.w_c)
         ]
 
-        # Limited voltages in the controller coordinates
+        # Limited voltages in the controller coordinates, without the angle advance
         u_lim_modes = self.D @ [pwm.limited_voltage for pwm in self.pwms]
-        u_lim_modes = u_lim_modes / exp_j_theta_c
+        u_lim_modes = exp_j_theta.conjugate() * u_lim_modes
         ref.u_s_lim, dm.u_lim = complex(u_lim_modes[0]), u_lim_modes[1:]
         return ref
 
     def get_command(self, ref: References) -> tuple[float, Sequence[float]]:
-        """Extract the sampling period and the duty ratios from the references."""
+        """
+        Extract the sampling period and the duty ratios from the references.
+
+        NaN duty ratios, e.g., due to a reference that is not given, stop the
+        simulation.
+
+        """
+        if np.isnan(ref.d_abc).any():
+            raise FloatingPointError("the duty ratios are NaN")
         return ref.T_s, ref.d_abc
 
     def save(self, t: float, **signal_groups: Any) -> None:
@@ -422,7 +388,7 @@ class MultiThreePhaseControlSystem(
     def update(self, ref: References, fbk: Feedbacks) -> None:
         """Update the controller states."""
         super().update(ref, fbk)
-        self.vector_ctrl.update(ref, fbk)
+        self.inner_ctrl.update(ref, fbk)
         if self.speed_ctrl is not None:
             self.speed_ctrl.update(ref.T_s, ref.tau_M)
         self.dm_ctrl.update(ref.T_s, self.dm, fbk.w_c)
@@ -430,13 +396,15 @@ class MultiThreePhaseControlSystem(
     def post_process(self) -> TimeSeries:
         """Extend the post-process method."""
         ts = super().post_process()
+        if ts.t.size == 0:
+            return ts
         theta_c = np.copy(ts.fbk.theta_c)
-        self.vector_ctrl.post_process(ts)
+        self.inner_ctrl.post_process(ts)
         # The vector controller may rotate its signals to other coordinates, e.g., the
         # induction machine controllers to the estimated rotor flux coordinates, and
         # then updates the angle fbk.theta_c. The DM signals are rotated in the same
         # manner.
-        T = np.exp(-1j * (ts.fbk.theta_c - theta_c))[:, np.newaxis]
+        d_theta_c = (ts.fbk.theta_c - theta_c)[:, np.newaxis]
         for name, value in vars(ts.dm).items():
-            setattr(ts.dm, name, T * value)
+            setattr(ts.dm, name, np.exp(-1j * d_theta_c) * value)
         return ts

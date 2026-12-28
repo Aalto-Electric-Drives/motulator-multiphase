@@ -39,7 +39,7 @@ label: dm_model_controller
     \Lls\frac{\D\idm{m}}{\D t} = \udm{m} - (\Rs + \jj\omegac\Lls)\idm{m}
 ```
 
-Each DM is controlled by a flux-linkage-based complex-vector 2DOF PI controller {cite}`Bri1999,Awa2019a`, in the same manner as the current controllers of *motulator*, see {external+motulator:ref}`complex-vector-2dof-pi-controller`. The controller is
+Each DM is controlled by a flux-linkage-based complex-vector 2DOF PI controller {cite}`Bri2000,Awa2019a`, in the same manner as the current controllers of *motulator*, see {external+motulator:ref}`complex-vector-2dof-pi-controller`. The controller is
 
 ```{math}
 ---
