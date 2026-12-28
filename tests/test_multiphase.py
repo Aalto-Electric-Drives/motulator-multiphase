@@ -170,8 +170,11 @@ def test_one_set_equals_three_phase_drive() -> None:
         return min(t / 0.1, 1) * 100.0
 
     def vector_ctrl() -> sm_control.CurrentVectorController:
-        cfg = sm_control.CurrentVectorControllerCfg(i_s_max=6.5, sensorless=False)
-        return sm_control.CurrentVectorController(SM_PAR, cfg)
+        reference_gen = sm_control.ReferenceGenerator(SM_PAR, i_s_max=6.5)
+        observer = sm_control.SpeedFluxObserver(SM_PAR, sensorless=False)
+        return sm_control.CurrentVectorController(
+            SM_PAR, reference_gen, observer=observer
+        )
 
     res = simulate(
         drive_model.Drive(
@@ -197,6 +200,7 @@ def test_one_set_equals_three_phase_drive() -> None:
     assert res_1.mdl.t == pytest.approx(res.mdl.t)
     assert res_1.mdl.machine.i_c_ab[0] == pytest.approx(res.mdl.machine.i_s_ab)
     assert res_1.mdl.machine.tau_M == pytest.approx(res.mdl.machine.tau_M, abs=1e-6)
+    assert res_1.mdl.machine.i_dm_ab.shape == (0, len(res_1.mdl.t))
 
 
 def make_case(
@@ -204,19 +208,25 @@ def make_case(
 ) -> tuple[model.MultiThreePhaseDrive, control.MultiThreePhaseControlSystem]:
     """Create the drive model and control system."""
     if ctrl_type == "sm_fvc":
-        cfg = sm_control.FluxVectorControllerCfg(i_s_max=n_sets * 6.5)
         est_par = utils.to_parallel(SM_PAR, n_sets)
-        vector_ctrl = sm_control.FluxVectorController(est_par, cfg)
+        reference_gen = sm_control.ReferenceGenerator(est_par, i_s_max=n_sets * 6.5)
+        vector_ctrl = sm_control.FluxVectorController(est_par, reference_gen)
     elif ctrl_type == "sm_cvc":
-        cfg = sm_control.CurrentVectorControllerCfg(
-            i_s_max=n_sets * 6.5, sensorless=False, discrete=discrete
-        )
         est_par = utils.to_parallel(SM_PAR, n_sets)
-        vector_ctrl = sm_control.CurrentVectorController(est_par, cfg)
+        reference_gen = sm_control.ReferenceGenerator(est_par, i_s_max=n_sets * 6.5)
+        current_ctrl = (
+            sm_control.DiscreteCurrentController(est_par) if discrete else None
+        )
+        observer = sm_control.SpeedFluxObserver(est_par, sensorless=False)
+        vector_ctrl = sm_control.CurrentVectorController(
+            est_par, reference_gen, current_ctrl=current_ctrl, observer=observer
+        )
     else:
-        cfg = im_control.FluxVectorControllerCfg(psi_s_nom=1.04, i_s_max=n_sets * 10.6)
         est_par = utils.to_parallel(IM_PAR, n_sets)
-        vector_ctrl = im_control.FluxVectorController(est_par, cfg)
+        reference_gen = im_control.FluxReferenceGenerator(
+            est_par, psi_s_nom=1.04, i_s_max=n_sets * 10.6
+        )
+        vector_ctrl = im_control.FluxVectorController(est_par, reference_gen)
     par, L_ls = (IM_PAR, 0.008) if ctrl_type == "im_fvc" else (SM_PAR, 0.005)
     J = n_sets * 0.015
     mdl = model.MultiThreePhaseDrive(
@@ -227,12 +237,14 @@ def make_case(
             n_sets=n_sets,
             modulator=model.CarrierComparison() if pwm else None,
         ),
-        sensors=None if cfg.sensorless else model.DriveSensors(theta_M=model.Sensor()),
+        sensors=None
+        if vector_ctrl.sensorless
+        else model.DriveSensors(theta_M=model.Sensor()),
     )
     ctrl = control.MultiThreePhaseControlSystem(
         vector_ctrl,
         control.DifferentialModeController(
-            L_ls, n_sets=n_sets, T_s=cfg.T_s if discrete else None
+            L_ls, n_sets=n_sets, T_s=vector_ctrl.T_s if discrete else None
         ),
         sm_control.SpeedController(J=J, alpha_s=2 * pi * 4),
     )
@@ -247,6 +259,15 @@ CASES = {
     "sm_fvc_four_sets": ("sm_fvc", 4, False),
     "im_fvc_sensorless": ("im_fvc", 2, False),
 }
+
+
+def test_nan_reference() -> None:
+    """The simulation stops at the first sample if a reference is NaN."""
+    mdl, ctrl = make_case(*CASES["sm_cvc_pwm"])
+    ctrl.set_speed_ref(np.nan)
+    with pytest.warns(RuntimeWarning, match="duty ratios are NaN"):
+        res = model.Simulation(mdl, ctrl, show_progress=False).simulate(0.01)
+    assert not res.success
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -293,15 +314,15 @@ def test_inconsistent_configurations_are_rejected() -> None:
     _, ctrl = make_case("sm_cvc", 2, False)
     with pytest.raises(ValueError, match="PWMs"):
         control.MultiThreePhaseControlSystem(
-            ctrl.vector_ctrl, ctrl.dm_ctrl, pwms=[sm_control.PWM()]
+            ctrl.inner_ctrl, ctrl.dm_ctrl, pwms=[sm_control.PWM()]
         )
     discrete_dm_ctrl = control.DifferentialModeController(0.005, T_s=250e-6)
     with pytest.raises(ValueError, match="k_comp"):
-        control.MultiThreePhaseControlSystem(ctrl.vector_ctrl, discrete_dm_ctrl)
+        control.MultiThreePhaseControlSystem(ctrl.inner_ctrl, discrete_dm_ctrl)
     # The sampling period of the vector controller differs from the DM design value
     mdl, ctrl_discrete = make_case("sm_cvc", 2, False, True)
     ctrl_mismatch = control.MultiThreePhaseControlSystem(
-        ctrl_discrete.vector_ctrl, discrete_dm_ctrl
+        ctrl_discrete.inner_ctrl, discrete_dm_ctrl
     )
     ctrl_mismatch.set_torque_ref(0.0)
     with pytest.raises(ValueError, match="sampling period"):

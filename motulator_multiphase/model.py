@@ -4,27 +4,26 @@ Continuous-time models for multi-three-phase machine drives.
 Peak-valued complex space vectors are used. The voltages and currents of the
 three-phase sets are space vectors in the sets' own coordinates. The mechanical
 system models, the machine parameter classes, the modulators, and the simulation
-class of motulator are re-exported for convenience.
+class of *motulator* are re-exported for convenience.
 
 """
 
 from collections.abc import Callable, Sequence
-from dataclasses import InitVar, dataclass, field
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 from motulator.common.model import (
     ControlledConverter,
-    Converter,
     Model,
     Subsystem,
-    SubsystemTimeSeries,
     TwoLevelModulator,
 )
 from motulator.common.utils import abc2complex, complex2abc
 from motulator.drive.model import (
     ZOH,
+    CageImpedance,
     CarrierComparison,
     DriveSensors,
     ExternalRotorSpeed,
@@ -41,7 +40,6 @@ from motulator.drive.model import (
     TwoMassMechanicalSystem,
 )
 
-from motulator_multiphase._helpers import empty_array
 from motulator_multiphase.utils import (
     MachinePars,
     default_set_angles,
@@ -51,6 +49,7 @@ from motulator_multiphase.utils import (
 
 __all__ = [
     "ZOH",
+    "CageImpedance",
     "CarrierComparison",
     "DriveSensors",
     "ExternalRotorSpeed",
@@ -75,9 +74,7 @@ class ConverterInputs:
     """Input variables."""
 
     q_c_ab: np.ndarray  # Switching states of the sets, shape (n_sets,)
-    s_c_ab: np.ndarray  # Current directions at the latest switching instant
     i_c_ab: np.ndarray  # Currents of the sets, shape (n_sets,)
-    enabled: bool = True  # Gate enable, always True (blocking is not supported)
 
 
 @dataclass
@@ -88,7 +85,7 @@ class ConverterOutputs:
     u_dc: float
 
 
-class MultiThreePhaseConverter(Converter, ControlledConverter):
+class MultiThreePhaseConverter(ControlledConverter):
     """
     Lossless multi-three-phase converter with constant DC-bus voltage.
 
@@ -130,7 +127,6 @@ class MultiThreePhaseConverter(Converter, ControlledConverter):
         self.sign = sign
         self.inp: ConverterInputs = ConverterInputs(
             q_c_ab=np.zeros(n_sets, dtype=complex),
-            s_c_ab=np.zeros(n_sets, dtype=complex),
             i_c_ab=np.zeros(n_sets, dtype=complex),
         )
         self.out: ConverterOutputs = ConverterOutputs(
@@ -138,85 +134,20 @@ class MultiThreePhaseConverter(Converter, ControlledConverter):
         )
         self.state = None
 
-    def modulate(self, T_s: float, command: Any) -> tuple[np.ndarray, np.ndarray]:
-        """
-        Convert the duty ratios to the gate states and their durations.
-
-        Parameters
-        ----------
-        T_s : float
-            Sampling period (s).
-        command : Any
-            Duty ratios of the legs, shape (3*n_sets,).
-
-        Returns
-        -------
-        t_steps : ndarray, shape (N,)
-            Durations of the intervals (s), summing to `T_s`.
-        gates : ndarray, shape (N, 2, 3*n_sets)
-            Gate signals of the upper switches and blanking signals in each interval.
-
-        """
-        return self.modulator(T_s, command)
-
     def set_gates(self, gates: np.ndarray) -> None:
         """Set the switching states based on the gate state of an interval."""
         q_abc, b_abc = gates
         s_abc = self.sign(complex2abc(self.inp.i_c_ab).T.ravel())
         q_abc = q_abc + 0.5 * b_abc * (1 - s_abc)
         self.inp.q_c_ab = abc2complex(np.reshape(q_abc, (self.n_sets, 3)).T)
-        self.inp.s_c_ab = abc2complex(np.reshape(s_abc, (self.n_sets, 3)).T)
 
     def set_outputs(self, t: float) -> None:
         """Set output variables."""
         self.out.u_c_ab = self.inp.q_c_ab * self.out.u_dc
 
-    def rhs(self, t: float) -> list[complex]:
-        """No states."""
-        return []
-
-    def init_state_history(self) -> None:
-        """Initialize the history of the switching states."""
-        super().init_state_history()
-        self._history |= {"q_c_ab": [], "s_c_ab": [], "enabled": []}
-
-    def extend_history(self, n: int, u_c_ab: Sequence[Any] | None) -> None:
-        """Extend the history, the switching states held constant over `n` points."""
-        # The sets of each point follow each other
-        self._history["q_c_ab"].extend(list(self.inp.q_c_ab) * n)
-        self._history["s_c_ab"].extend(list(self.inp.s_c_ab) * n)
-        self._history["enabled"].extend([self.inp.enabled] * n)
-
-    def create_time_series(self, t: np.ndarray) -> "MultiThreePhaseConverterTimeSeries":
-        """Create time series."""
-        return MultiThreePhaseConverterTimeSeries(t, self)
-
-
-@dataclass
-class MultiThreePhaseConverterTimeSeries(SubsystemTimeSeries):
-    """Continuous time series, the set quantities of shape (n_sets, N)."""
-
-    t: InitVar[np.ndarray]
-    subsystem: InitVar[MultiThreePhaseConverter]
-    u_dc: np.ndarray = field(default_factory=empty_array)
-    q_c_ab: np.ndarray = field(default_factory=empty_array)
-    s_c_ab: np.ndarray = field(default_factory=empty_array)
-    enabled: np.ndarray = field(default_factory=empty_array)
-    i_c_ab: np.ndarray = field(default_factory=empty_array)
-    u_c_ab: np.ndarray = field(default_factory=empty_array)
-
-    def __post_init__(self, t: np.ndarray, subsystem: MultiThreePhaseConverter) -> None:
-        self.u_dc = np.full(np.size(t), subsystem.u_dc)
-        self.q_c_ab = np.array(subsystem._history["q_c_ab"])
-        self.s_c_ab = np.array(subsystem._history["s_c_ab"])
-        self.enabled = np.array(subsystem._history["enabled"])
-
-    def set_outputs(self, t: np.ndarray, subsystem: MultiThreePhaseConverter) -> None:
-        """Compute the set voltages."""
-        # The history has the sets of each point in sequence
-        self.q_c_ab = np.reshape(self.q_c_ab, (-1, subsystem.n_sets)).T
-        self.s_c_ab = np.reshape(self.s_c_ab, (-1, subsystem.n_sets)).T
-        self.u_c_ab = self.q_c_ab * self.u_dc
+    def post_process(self, ts: SimpleNamespace) -> None:
+        """Arrange the set quantities to the shape (n_sets, N)."""
+        ts.q_c_ab, ts.i_c_ab, ts.u_c_ab = ts.q_c_ab.T, ts.i_c_ab.T, ts.u_c_ab.T
 
 
 # %%
@@ -226,14 +157,6 @@ class MachineInputs:
 
     u_c_ab: np.ndarray  # Voltages of the sets, shape (n_sets,)
     w_M: float = 0.0
-
-
-@dataclass
-class MachineOutputs:
-    """Output variables for interconnection."""
-
-    i_c_ab: np.ndarray  # Currents of the sets, shape (n_sets,)
-    tau_M: float
 
 
 class MultiThreePhaseMachine(Subsystem):
@@ -303,45 +226,22 @@ class MultiThreePhaseMachine(Subsystem):
             self.cm = InductionMachine(par_cm)
         else:
             self.cm = SynchronousMachine(par_cm)
-        self._dm_fields = [f"psi_dm{u}_ab" for u in range(1, n_sets)]
+        # States of the CM machine, followed by the DM flux linkages
+        self.angles = self.cm.angles
         self.state = SimpleNamespace(
-            **vars(self.cm.state), **dict.fromkeys(self._dm_fields, 0j)
+            **vars(self.cm.state), psi_dm_ab=np.zeros(n_sets - 1, dtype=complex)
         )
         self.inp: MachineInputs = MachineInputs(u_c_ab=np.zeros(n_sets, dtype=complex))
-        self.out: MachineOutputs = MachineOutputs(
-            i_c_ab=np.zeros(n_sets, dtype=complex), tau_M=0.0
+        # Currents of the sets and the outputs of the parallel-connected machine
+        self.out = SimpleNamespace(
+            i_c_ab=np.zeros(n_sets, dtype=complex), **vars(self.cm.out)
         )
         self.set_outputs(0.0)
-
-    @property
-    def psi_dm_ab(self) -> np.ndarray:
-        """DM flux linkages (Vs), shape (n_sets - 1,)."""
-        return np.array(
-            [getattr(self.state, f) for f in self._dm_fields], dtype=complex
-        )
 
     def set_states(self, state_list: list[complex], index: int) -> int:
         """Set the states, also those of the CM machine."""
         self.cm.set_states(state_list, index)
-        index = super().set_states(state_list, index)
-        # The CM machine wraps its rotor angle, and the next integration interval
-        # starts from the wrapped angle
-        for name, value in vars(self.cm.state).items():
-            setattr(self.state, name, value)
-        return index
-
-    def init_state_history(self) -> None:
-        """Initialize the state history, the CM states in the CM machine."""
-        self.cm.init_state_history()
-        self._history = {f: [] for f in self._dm_fields}
-
-    def extend_state_history(self, sol_y: np.ndarray, index: int) -> int:
-        """Extend the state history, the CM states in the CM machine."""
-        index = self.cm.extend_state_history(sol_y, index)
-        for name in self._dm_fields:
-            self._history[name].extend(sol_y[index])
-            index += 1
-        return index
+        return super().set_states(state_list, index)
 
     def compute_currents(self, i_s_ab: Any, psi_dm_ab: Any) -> np.ndarray:
         """
@@ -372,74 +272,31 @@ class MultiThreePhaseMachine(Subsystem):
         """Set output variables."""
         self._set_cm_inputs()
         self.cm.set_outputs(t)
-        self.out.i_c_ab = self.compute_currents(self.cm.out.i_s_ab, self.psi_dm_ab)
-        self.out.tau_M = self.cm.out.tau_M
+        for name, value in vars(self.cm.out).items():
+            setattr(self.out, name, value)
+        self.out.i_c_ab = self.compute_currents(self.out.i_s_ab, self.state.psi_dm_ab)
 
     def rhs(self, t: float) -> list[complex]:
         """Compute state derivatives."""
         # The mechanics may have updated the speed after set_outputs
         self._set_cm_inputs()
         u_dm_ab = self.D[1:] @ self.inp.u_c_ab
-        d_psi_dm_ab = u_dm_ab - self.R_s * self.psi_dm_ab / self.L_ls
+        d_psi_dm_ab = u_dm_ab - self.R_s * self.state.psi_dm_ab / self.L_ls
         return [*self.cm.rhs(t), *d_psi_dm_ab]
 
-    def create_time_series(self, t: np.ndarray) -> "MultiThreePhaseMachineTimeSeries":
-        """Create time series."""
-        return MultiThreePhaseMachineTimeSeries(t, self)
+    def post_process(self, ts: SimpleNamespace) -> None:
+        """
+        Add the signals of the parallel-connected machine and of the DMs.
 
+        The set quantities have the shape (n_sets, N) and the DM quantities
+        (n_sets - 1, N).
 
-@dataclass
-class MultiThreePhaseMachineTimeSeries(SubsystemTimeSeries):
-    """
-    Continuous time series of the multi-three-phase machine.
-
-    The time series of the CM machine is `cm`. The stator flux linkage, current, and
-    voltage of the parallel-connected machine are also given as `psi_s_ab`, `i_s_ab`,
-    and `u_s_ab`, so that the plotting functions of three-phase drives can be used. The
-    set quantities have the shape (n_sets, N) and the DM quantities (n_sets - 1, N).
-
-    """
-
-    t: InitVar[np.ndarray]
-    subsystem: InitVar[MultiThreePhaseMachine]
-    cm: Any = field(init=False)  # Time series of the CM machine
-    # States
-    psi_dm_ab: np.ndarray = field(default_factory=empty_array)
-    # Outputs
-    i_c_ab: np.ndarray = field(default_factory=empty_array)
-    tau_M: np.ndarray = field(default_factory=empty_array)
-    # Inputs
-    u_c_ab: np.ndarray = field(default_factory=empty_array)
-    w_M: np.ndarray = field(default_factory=empty_array)
-    # Derived signals
-    i_dm_ab: np.ndarray = field(default_factory=empty_array)
-    psi_s_ab: np.ndarray = field(default_factory=empty_array)
-    i_s_ab: np.ndarray = field(default_factory=empty_array)
-    u_s_ab: np.ndarray = field(default_factory=empty_array)
-
-    def __post_init__(self, t: np.ndarray, subsystem: MultiThreePhaseMachine) -> None:
-        self.cm = subsystem.cm.create_time_series(t)
-        self.psi_dm_ab = np.reshape(
-            [subsystem._history[f] for f in subsystem._dm_fields],
-            (subsystem.n_sets - 1, np.size(t)),
-        )
-        self.i_dm_ab = self.psi_dm_ab / subsystem.L_ls
-        self.psi_s_ab = self.cm.psi_s_ab
-
-    def set_outputs(self, t: np.ndarray, subsystem: MultiThreePhaseMachine) -> None:
-        """Compute the outputs, which depend on the voltages due to core losses."""
-        self.u_s_ab = subsystem.D[0] @ self.u_c_ab
-        self.cm.u_s_ab = self.u_s_ab
-        self.cm.set_outputs(t, subsystem.cm)
-        self.i_s_ab, self.tau_M = self.cm.i_s_ab, self.cm.tau_M
-        self.i_c_ab = subsystem.compute_currents(self.i_s_ab, self.psi_dm_ab)
-
-    def compute_derived_signals(
-        self, t: np.ndarray, subsystem: MultiThreePhaseMachine
-    ) -> None:
-        """Pass the speed to the CM machine and compute its derived signals."""
-        self.cm.w_M = self.w_M
-        self.cm.compute_derived_signals(t, subsystem.cm)
+        """
+        ts.u_c_ab, ts.i_c_ab = ts.u_c_ab.T, ts.i_c_ab.T
+        ts.u_s_ab = self.D[0] @ ts.u_c_ab
+        self.cm.post_process(ts)
+        ts.psi_dm_ab = ts.psi_dm_ab.T
+        ts.i_dm_ab = ts.psi_dm_ab / self.L_ls
 
 
 # %%

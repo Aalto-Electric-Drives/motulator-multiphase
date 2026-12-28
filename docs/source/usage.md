@@ -17,7 +17,7 @@ end-before: '## Scope'
 
 ## Machine Parameters
 
-The machine parameters, such as {class}`motulator.drive.model.SynchronousMachinePars`, describe one three-phase set, when all sets carry equal currents. Hence, the parameters of a three-phase machine can be used for each set. The leakage inductance `L_ls` of a set, which is not coupled to the other sets, is needed in addition, see {doc}`model`. The controllers of *motulator* are parametrized with the equivalent machine, whose sets are connected in parallel, given by {func}`motulator_multiphase.utils.to_parallel`. This function also scales the magnetic models of saturated machines, e.g., GradNet flux maps.
+The machine parameters, such as {class}`motulator.drive.model.SynchronousMachinePars`, describe one three-phase set, when all sets carry equal currents. Hence, the parameters of a three-phase machine can be used for each set. The leakage inductance `L_ls` of a set, which is not coupled to the other sets, is needed in addition, see {doc}`model`. The controllers of *motulator* are parametrized with the equivalent machine, whose sets are connected in parallel, given by {func}`motulator_multiphase.utils.to_parallel`. This function also scales the magnetic models of saturated synchronous machines, e.g., GradNet flux maps.
 
 ## Simulation Results
 

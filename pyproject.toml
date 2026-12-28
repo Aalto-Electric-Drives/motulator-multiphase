@@ -4,9 +4,9 @@ build-backend = "hatchling.build"
 
 [project]
 name = "motulator-multiphase"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
-    "motulator>=0.31.0,<0.32",
+    "motulator>=0.32.0,<0.33",
     "numpy",
     "matplotlib",
 ]
@@ -77,7 +77,6 @@ target-version = "py312"
 select = ["E", "F", "B", "I", "PL", "UP"]
 ignore = ["PLR2004"]  # Ignore magic value warnings
 pylint = {max-args = 14}
-flake8-bugbear = {extend-immutable-calls = ["math.sqrt"]}
 
 [tool.ruff.format]
 quote-style = "double"

@@ -13,20 +13,20 @@ x_2)/2`. Including the set angles, the modes are `D @ x_sets`, where `D =
 T*exp(1j*theta_sets)` and `x_sets` are the set vectors in their own coordinates, and the
 inverse is `n*D.conj().T`.
 
-The plotting function and the base values of motulator are re-exported for
+The plotting function and the base values of *motulator* are re-exported for
 convenience.
 
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import partial
 from math import pi
-from pathlib import Path
 from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.axes import Axes
 from motulator.common.model import SimulationResults
 from motulator.common.utils import set_style
 from motulator.drive.model import (
@@ -186,8 +186,8 @@ def to_parallel[P: MachinePars](par: P, n_sets: int) -> P:
     by `n_sets`. Hence, the resistances and inductances (also those of a cage impedance)
     are divided by `n_sets`, and the core-loss conductance is multiplied by it. The
     equivalent machine produces the total torque of the machine. The maps of saturated
-    machines are scaled accordingly, keeping their analytic Jacobians (e.g., of GradNet
-    flux maps).
+    synchronous machines are scaled accordingly, keeping their analytic Jacobians (e.g.,
+    of GradNet flux maps).
 
     Parameters
     ----------
@@ -248,10 +248,8 @@ def to_parallel[P: MachinePars](par: P, n_sets: int) -> P:
 def plot_sets(
     res: SimulationResults,
     t_lims: tuple[float, float] | None = None,
-    latex: bool = False,
-    save_path: str | Path | None = None,
-    **savefig_kwargs,
-) -> None:
+    axes: Sequence[Axes] | None = None,
+) -> list[Axes]:
     """
     Plot the set and differential-mode currents.
 
@@ -261,43 +259,43 @@ def plot_sets(
 
     Parameters
     ----------
-    res : SimulationResults
+    res : ~motulator.common.model.SimulationResults
         Simulation results of a multi-three-phase drive.
     t_lims : tuple[float, float], optional
         Time axis limits. If None, uses full time range.
-    latex : bool, optional
-        Use LaTeX fonts for the labels, defaults to False.
-    save_path : str | Path, optional
-        Path to save the figure. If None, the figure is not saved.
-    **savefig_kwargs
-        Additional keyword arguments passed to `plt.savefig()`.
+    axes : Sequence[~matplotlib.axes.Axes], optional
+        Two axes to plot on. If not given, a new figure is created.
+
+    Returns
+    -------
+    list[~matplotlib.axes.Axes]
+        Axes of the subplots.
 
     """
-    set_style(latex)
+    if axes is None:
+        set_style(plt.rcParams["text.usetex"])  # Keeps the choice of the LaTeX style
+        fig, (ax1, ax2) = plt.subplots(2, 1, sharex=True)
+        fig.align_ylabels()
+    else:
+        ax1, ax2 = axes
     mdl, ctrl = res.mdl, res.ctrl
-    fig, (ax1, ax2) = plt.subplots(2, 1, sharex=True)
     for k, i_k in enumerate(np.abs(mdl.machine.i_c_ab)):
         ax1.plot(mdl.t, i_k, label=rf"$|\mathbf{{i}}_{{{k + 1}}}|$")
-    ax1.legend(loc="best", ncols=2)
+    ax1.legend(ncols=2)
     for u, (i_dm, i_dm_ref) in enumerate(
         zip(ctrl.dm.i.T, ctrl.dm.i_ref.T, strict=True)
     ):
-        c, sub = f"C{u}", rf"\mathrm{{dm}}{u + 1}"
-        ax2.plot(ctrl.t, i_dm.real, c=c, ds="steps-post", label=rf"$i_{{{sub},d}}$")
-        ax2.plot(
-            ctrl.t, i_dm.imag, "-.", c=c, ds="steps-post", label=rf"$i_{{{sub},q}}$"
-        )
+        c, sub = f"C{u}", rf"\mathrm{{dm}},{u + 1}"
+        i_d, i_q = [rf"$i_{{{sub}\mathrm{{{x}}}}}$" for x in "dq"]
+        ax2.plot(ctrl.t, i_dm.real, c=c, ds="steps-post", label=i_d)
+        ax2.plot(ctrl.t, i_dm.imag, "-.", c=c, ds="steps-post", label=i_q)
         ax2.plot(ctrl.t, i_dm_ref.real, "k--", lw=0.5, ds="steps-post")
         ax2.plot(ctrl.t, i_dm_ref.imag, "k--", lw=0.5, ds="steps-post")
     if mdl.machine.psi_dm_ab.shape[0] > 0:  # No DMs with one set
-        ax2.legend(loc="best", ncols=2)
-    t_lims = (0, mdl.t[-1]) if t_lims is None else t_lims
-    ax1.set_xlim(t_lims)
+        ax2.legend(ncols=2)
+    for ax in (ax1, ax2):
+        ax.set_xlim((mdl.t[0], mdl.t[-1]) if t_lims is None else t_lims)
     ax1.set_ylabel("Set current (A)")
     ax2.set_ylabel("DM current (A)")
-    fig.align_ylabels()
     ax2.set_xlabel("Time (s)")
-    if save_path is not None:
-        Path(save_path).parent.mkdir(parents=True, exist_ok=True)
-        plt.savefig(save_path, **savefig_kwargs)
-    plt.show()
+    return [ax1, ax2]

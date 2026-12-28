@@ -6,7 +6,7 @@ This example simulates current-vector control (CVC) of a nine-phase surface-moun
 permanent-magnet synchronous machine (SPMSM) with three three-phase sets. The sets are
 displaced by 15°, which differs from the standard 20° of asymmetrical nine-phase
 machines. The machine parameters are from [#Rub2021]_. The common mode (CM) of the sets
-is controlled using the current-vector controller of motulator, parametrized with the
+is controlled using the current-vector controller of *motulator*, parametrized with the
 parallel-connected equivalent machine, and the differential modes (DMs) are
 current-controlled. The current sharing between the sets is changed during the
 simulation.
@@ -16,6 +16,7 @@ simulation.
 # %%
 from math import pi
 
+import matplotlib.pyplot as plt
 import motulator.drive.control.sm as sm_control
 import numpy as np
 
@@ -46,8 +47,11 @@ mdl = model.MultiThreePhaseDrive(machine, mechanics, converter, sensors=sensors)
 # as in [#Rub2021]_.
 
 est_par = utils.to_parallel(par, n_sets)
-cfg = sm_control.CurrentVectorControllerCfg(i_s_max=n_sets * 3.5, sensorless=False)
-vector_ctrl = sm_control.CurrentVectorController(est_par, cfg)
+reference_gen = sm_control.ReferenceGenerator(est_par, i_s_max=n_sets * 3.5)
+observer = sm_control.SpeedFluxObserver(est_par, sensorless=False)
+vector_ctrl = sm_control.CurrentVectorController(
+    est_par, reference_gen, observer=observer
+)
 dm_ctrl = control.DifferentialModeController(L_ls, n_sets=n_sets)
 speed_ctrl = sm_control.SpeedController(J=0.0133, alpha_s=2 * pi * 4)
 ctrl = control.MultiThreePhaseControlSystem(
@@ -72,6 +76,7 @@ sim = model.Simulation(mdl, ctrl)
 res = sim.simulate(t_stop=1.2)
 utils.plot(res)
 utils.plot_sets(res)
+plt.show()
 
 # %%
 # .. rubric:: References

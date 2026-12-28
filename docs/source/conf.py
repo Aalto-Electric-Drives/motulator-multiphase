@@ -27,8 +27,6 @@ release = package_version("motulator-multiphase")
 
 # -- General configuration -------------------------------------------------------------
 
-autodoc_mock_imports = ["numpy", "matplotlib", "scipy", "cycler"]
-
 extensions = [
     "sphinx.ext.intersphinx",
     "sphinx.ext.napoleon",
@@ -66,14 +64,11 @@ mathjax3_config = {
             "jj": "\\mathrm{j}",
             "e": "\\mathrm{e}",
             "D": "\\mathrm{d}",
-            "T": "\\intercal",
             # Space vectors
-            "us": "\\mathbf{u}_\\mathrm{s}",
             "uss": "\\mathbf{u}_\\mathrm{s}^\\mathrm{s}",
             "usref": "\\mathbf{u}_\\mathrm{s}^\\mathrm{ref}",
             "is": "\\mathbf{i}_\\mathrm{s}",
             "iss": "\\mathbf{i}_\\mathrm{s}^\\mathrm{s}",
-            "psis": "\\boldsymbol{\\uppsi}_\\mathrm{s}",
             "psiss": "\\boldsymbol{\\uppsi}_\\mathrm{s}^\\mathrm{s}",
             # Common and differential modes, the DM index as the argument
             "icm": "\\mathbf{i}_\\mathrm{cm}",
@@ -86,11 +81,7 @@ mathjax3_config = {
             "Rs": "R_\\mathrm{s}",
             "Lls": "L_\\mathrm{ls}",
             # Angular frequencies and mechanical quantities
-            "omegam": "\\omega_\\mathrm{m}",
-            "omegaM": "\\omega_\\mathrm{M}",
-            "thetam": "\\vartheta_\\mathrm{m}",
             "tauM": "\\tau_\\mathrm{M}",
-            "np": "n_\\mathrm{p}",
             # Other common symbols
             "Ts": "T_\\mathrm{s}",
             "udc": "u_\\mathrm{dc}",
@@ -111,6 +102,7 @@ source_suffix = {".rst": "restructuredtext", ".md": "markdown"}
 # Links to the documentation of motulator, e.g., {class}`motulator.drive.model.SynchronousMachine`
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
+    "matplotlib": ("https://matplotlib.org/stable", None),
     "motulator": ("https://aalto-electric-drives.github.io/motulator/", None),
 }
 
@@ -131,11 +123,9 @@ autoapi_keep_files = True
 autoapi_add_toctree_entry = False
 autoapi_member_order = "alphabetical"
 
-# The sort key is given by its name, so that the configuration can be cached
 sphinx_gallery_conf = {
     "examples_dirs": ["../../examples"],
     "gallery_dirs": ["examples"],
-    "within_subsection_order": "sphinx_gallery.sorting.NumberOfCodeLinesSortKey",
 }
 
 exclude_patterns = ["_build", "build", "Thumbs.db", ".DS_Store"]
@@ -148,5 +138,3 @@ html_theme_options = {
     "use_repository_button": True,
     "navigation_with_keys": False,
 }
-html_static_path = ["_static"]
-html_css_files = ["css/custom.css"]
